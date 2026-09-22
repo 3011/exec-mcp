@@ -107,6 +107,9 @@ test('Runtime Console serves dependency-free assets with strict read-only securi
     assert.match(script, /function renderAnsiText\(parent, text\)/);
     assert.match(script, /function ansiColor\(index\)/);
     assert.match(script, /ansi-bold/);
+    assert.match(script, /function isExecutionNotFound\(error\)/);
+    assert.match(script, /const selectedStillAvailable = state\.selectedId && state\.executions\.some/);
+    assert.match(script, /if \(isExecutionNotFound\(error\)\) return;/);
 
     const denied = await fetch(`${base}/runtime/api/overview`, { method: 'POST' });
     assert.equal(denied.status, 405);

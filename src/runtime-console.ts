@@ -358,8 +358,23 @@ const RUNTIME_JS = `
   async function api(path) {
     const response = await fetch(path, { cache: 'no-store', headers: { accept: 'application/json' } });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.message || data.error || ('HTTP ' + response.status));
+    if (!response.ok) {
+      const error = new Error(data.message || data.error || ('HTTP ' + response.status));
+      error.status = response.status;
+      error.code = data.error || null;
+      error.path = path;
+      throw error;
+    }
     return data;
+  }
+
+  function isExecutionNotFound(error) {
+    return Boolean(
+      error &&
+      error.status === 404 &&
+      error.code === 'not_found' &&
+      String(error.path || '').startsWith('/runtime/api/executions/exec-')
+    );
   }
 
   function shortId(value, length = 10) {
@@ -1000,7 +1015,14 @@ const RUNTIME_JS = `
     const query = new URLSearchParams({
       stdout_cursor: String(state.stdoutCursor), stderr_cursor: String(state.stderrCursor), max_output_bytes: '65536'
     });
-    const result = await api('/runtime/api/executions/' + encodeURIComponent(state.selectedId) + '/logs?' + query.toString());
+    let result;
+    try {
+      result = await api('/runtime/api/executions/' + encodeURIComponent(state.selectedId) + '/logs?' + query.toString());
+    } catch (error) {
+      if (selectedGeneration !== state.selectedGeneration) return;
+      if (isExecutionNotFound(error)) return;
+      throw error;
+    }
     if (selectedGeneration !== state.selectedGeneration) return;
     if (result.logs_available === false) return;
     if (result.stdout) state.stdout = boundBrowserLog(state.stdout + result.stdout);
@@ -1027,7 +1049,7 @@ const RUNTIME_JS = `
       await loadLogs(generation);
     } catch (error) {
       if (generation !== state.selectedGeneration) return;
-      if (String(error.message || error).includes('not_found')) {
+      if (isExecutionNotFound(error)) {
         state.detail = null; renderDetail();
       } else throw error;
     }
@@ -1067,15 +1089,22 @@ const RUNTIME_JS = `
       markOnline();
       renderSummary();
 
-      if (!state.selectedId) {
-        const hashed = selectedFromHash();
-        const preferred = hashed || (state.executions.find((item) => statusOf(item) === 'running') || state.executions[0] || {}).exec_id || null;
-        if (preferred) {
+      const selectedStillAvailable = state.selectedId && state.executions.some((item) => item.exec_id === state.selectedId);
+      if (!selectedStillAvailable) {
+        const hashed = !state.selectedId ? selectedFromHash() : null;
+        const hashedAvailable = hashed && state.executions.some((item) => item.exec_id === hashed);
+        const preferred = (hashedAvailable ? hashed : null) ||
+          (state.executions.find((item) => statusOf(item) === 'running') || state.executions[0] || {}).exec_id || null;
+        if (preferred !== state.selectedId) {
           state.selectedId = preferred;
           state.selectedGeneration++;
-          if (hashed) {
+          state.detail = null; state.stdoutCursor = null; state.stderrCursor = null; state.stdout = ''; state.stderr = ''; state.follow = true; state.logScrollTop = 0;
+          if (preferred) {
             const selected = state.executions.find((item) => item.exec_id === preferred);
             if (selected && selected.task_handle) { state.taskExpansion[selected.task_handle] = true; saveTaskExpansion(); }
+            history.replaceState(null, '', '#exec=' + encodeURIComponent(preferred));
+          } else if (location.hash.startsWith('#exec=')) {
+            history.replaceState(null, '', location.pathname + location.search);
           }
         }
       }
@@ -1096,6 +1125,7 @@ const RUNTIME_JS = `
   }
 
   function markOffline(error) {
+    if (isExecutionNotFound(error)) return;
     els.connection.className = 'connection offline';
     els.connection.lastElementChild.textContent = 'Disconnected';
     if (error) console.error(error);
