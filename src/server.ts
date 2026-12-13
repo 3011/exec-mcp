@@ -8,7 +8,7 @@ import type { ExecMcpConfig } from './config.js';
 import { ExecRunner, ExecRejectedError } from './exec-runner.js';
 import type { ExecEvent } from './exec-runner.js';
 import { renderMetrics } from './metrics.js';
-import { handleMcpMessage, McpRequestRegistry } from './mcp-handler.js';
+import { handleMcpMessage, isHandshakeVersion, McpRequestRegistry } from './mcp-handler.js';
 import { ArtifactTransferManager } from './artifact-transfer.js';
 import { handleRuntimeRequest } from './runtime-console.js';
 
@@ -55,6 +55,12 @@ export function createServer(config: ExecMcpConfig = parseConfig()): { server: H
 
       if (req.method === 'POST' && req.url === '/exec') {
         await handleSseExec(req, res, runner);
+        return;
+      }
+
+      if (req.url === '/mcp' && (req.method === 'GET' || req.method === 'DELETE')) {
+        res.writeHead(405, { allow: 'POST' });
+        res.end();
         return;
       }
 
@@ -136,6 +142,17 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, runner: Exec
 
   try {
     const body = await readJson(req, runner.config.mcpMaxRequestBytes || DEFAULT_MCP_MAX_REQUEST_BYTES);
+    const version = req.headers['mcp-protocol-version'];
+    const meta = isRecord(body) && isRecord(body.params) ? body.params._meta : undefined;
+    // Do not execute modern requests under legacy semantics, even if a proxy
+    // drops their version header. An empty 400 permits a dual-era HTTP client
+    // to retry via initialize; a modern -32022 would imply modern support.
+    if ((version !== undefined && !isHandshakeVersion(version)) ||
+        (isRecord(meta) && 'io.modelcontextprotocol/protocolVersion' in meta)) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
     const sessionId = req.headers['mcp-session-id'] || randomUUID();
     res.setHeader('mcp-session-id', sessionId);
     res.setHeader('content-type', 'application/json');
@@ -153,7 +170,9 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, runner: Exec
     const response = await handleMcpMessage(body, runner, artifacts, { ...context, isBatch: false });
     if (!response) {
       res.statusCode = 202;
-      res.end('{}');
+      // Keep the historical body for headerless, non-negotiating callers.
+      const legacyCaller = version === undefined && !req.headers.accept?.includes('text/event-stream');
+      res.end(legacyCaller ? '{}' : undefined);
       return;
     }
     res.end(JSON.stringify(response));

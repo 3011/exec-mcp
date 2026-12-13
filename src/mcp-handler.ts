@@ -8,6 +8,14 @@ import { ArtifactTransferError, ArtifactTransferManager } from './artifact-trans
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 type UnknownRecord = Record<string, unknown>;
+// Only revisions that use the initialize handshake belong here. Newest first.
+const LATEST_HANDSHAKE = '2025-11-25';
+const HANDSHAKE_VERSIONS = new Set([LATEST_HANDSHAKE, '2025-06-18', '2025-03-26']);
+
+export function isHandshakeVersion(value: unknown): value is string {
+  return typeof value === 'string' && HANDSHAKE_VERSIONS.has(value);
+}
+
 type McpCancelSource = 'mcp_notification';
 
 interface McpRequestRecord {
@@ -108,12 +116,14 @@ export async function handleMcpMessage(msg: unknown, runner: ExecRunner, artifac
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: params.protocolVersion || '2025-11-25',
-        capabilities: { tools: { listChanged: true } },
+        protocolVersion: isHandshakeVersion(params.protocolVersion) ? params.protocolVersion : LATEST_HANDSHAKE,
+        capabilities: { tools: {} },
         serverInfo: { name: 'exec-mcp', version: PACKAGE_VERSION }
       }
     };
   }
+
+  if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
 
   if (method === 'notifications/initialized') {
     return null;
@@ -189,6 +199,10 @@ export async function handleMcpMessage(msg: unknown, runner: ExecRunner, artifac
           }
         });
         return toolResult(id, JSON.stringify(result, null, 2), false, result);
+      }
+      if (name === 'get_exec_receipt') {
+        const result = runner.getReceipt(args.operation_id);
+        return toolResult(id, JSON.stringify(result), false, result);
       }
       if (name === 'list_active_execs') {
         const result = runner.listActive();

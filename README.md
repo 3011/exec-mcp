@@ -137,8 +137,23 @@ Runtime state, traces, and retained output remain bounded and process-local, mat
 
 ### MCP initialization
 
+The JSON-response Streamable HTTP endpoint uses the legacy `initialize`
+handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`). Other proposals in
+`initialize.params.protocolVersion` receive a `2025-11-25` counter-offer.
+Send the negotiated `MCP-Protocol-Version` and returned `Mcp-Session-Id` on
+subsequent requests. Headerless legacy callers remain accepted; a notification
+without a version header or SSE Accept token retains its historical `202 {}`.
+Standard clients receive an empty 202 for accepted notifications. The tools
+are static. No standalone GET stream or session DELETE is offered (405).
+
+This is **not** a `2026-07-28` endpoint. An unsupported protocol header or
+modern per-request version metadata yields an empty HTTP 400 before tool
+dispatch. [Dual-era HTTP clients](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility)
+can then try the legacy handshake. A modern-only client cannot use this endpoint.
+
 ```bash
-curl -fsS http://127.0.0.1:8080/mcp \
+curl -isS http://127.0.0.1:8080/mcp \
+  -H 'accept: application/json, text/event-stream' \
   -H 'content-type: application/json' \
   --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"example-client","version":"1.0.0"}}}'
 ```

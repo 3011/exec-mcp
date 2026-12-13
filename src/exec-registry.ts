@@ -216,12 +216,13 @@ export class ExecRegistry {
   }
   get circuitOpen(): boolean { return this.unconfirmedCount > 0; }
 
-  register({ timeoutMs, metadata = {}, initialState = 'queued' }: { timeoutMs: number; metadata?: ExecutionMetadata; initialState?: 'queued' | 'starting' }): ExecutionRecord {
+  register({ beforeRegister, timeoutMs, metadata = {}, initialState = 'queued' }: { beforeRegister?: (id: string, created: number) => void; timeoutMs: number; metadata?: ExecutionMetadata; initialState?: 'queued' | 'starting' }): ExecutionRecord {
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new Error('timeoutMs must be a positive integer');
     if (this.circuitOpen) throw new ExecutionCircuitOpenError(this.unconfirmed.size);
 
     const now = Date.now();
     const id = `exec-${randomUUID()}`;
+    beforeRegister?.(id, now);
     const controller = new AbortController();
     const rec: ExecutionRecord = {
       id,

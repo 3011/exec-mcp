@@ -1,3 +1,5 @@
+import { enabled, operationPattern } from './receipt-store.js';
+const operation_id = { type: 'string', pattern: operationPattern, description: 'Save a fresh random lowercase UUIDv4 before submitting. Same key and payload recover the original job, not a new execution. If unknown, verify external effects before deciding anything.' };
 const executionStateValues = [
   'queued',
   'starting',
@@ -45,7 +47,7 @@ function executionInputProperties() {
 
 function startExecutionInputProperties() {
   const { max_output_bytes: _syncResponseLimit, ...properties } = executionInputProperties();
-  return properties;
+  return enabled ? { ...properties, operation_id } : properties;
 }
 
 function beginTaskToolSchema() {
@@ -123,7 +125,7 @@ function startExecToolSchema() {
       type: 'object',
       properties: {
         exec_id: { type: 'string', description: 'Registered execution identifier.' },
-        status: { type: 'string', enum: publicJobStatusValues, description: 'Observed job status at response time.' },
+        status: { type: 'string', enum: enabled ? [...publicJobStatusValues, 'unknown'] : publicJobStatusValues, description: 'Observed job status at response time.' },
         label: { type: ['string', 'null'], description: 'Optional sanitized operator label.' },
         created_at: { type: 'string', description: 'UTC timestamp when the Job Manager registered the job.' },
         queue_position: { type: ['integer', 'null'], minimum: 1, description: 'Current 1-based queue position, or null when not queued.' },
@@ -458,5 +460,11 @@ export const TOOL_SCHEMAS = [
   getExecStatusToolSchema(),
   cancelExecToolSchema(),
   importChatgptFileToolSchema(),
-  exportRemoteFileToolSchema()
+  exportRemoteFileToolSchema(),
+  ...(enabled ? [{
+    name: 'get_exec_receipt',
+    description: 'Recover a saved operation after lost acknowledgment or restart. Status and exit code only. Unknown does not authorize replay.',
+    inputSchema: { type: 'object', properties: { operation_id }, required: ['operation_id'], additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  }] : [])
 ];

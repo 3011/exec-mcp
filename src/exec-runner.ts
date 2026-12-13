@@ -1,3 +1,4 @@
+import { store, type RequestShape } from './receipt-store.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import type { ExecMcpConfig } from './config.js';
@@ -168,15 +169,43 @@ export class ExecRunner {
     return await job.completion;
   }
 
-  start(input: unknown, options: RunOptions = {}): ReturnType<ExecRunner['startResult']> {
+  private readonly receipts = new Map<string, string>();
+
+  getReceipt(operation: unknown) {
+    const row = store(operation, (db, key) => db.lookup(key));
+    if (!row) return { found: false, status: 'unknown', exit_code: null };
+    const active = this.registry.active.get(row.exec_id);
+    const status = active ? (active.state === 'queued' ? 'queued' : 'running') : (row.state === 'pending' || row.state === 'unconfirmed' ? 'unknown' : row.state);
+    return { found: true, exec_id: row.exec_id, created_at: row.created_at, status, exit_code: row.exit_code };
+  }
+
+  start(input: unknown, options: RunOptions = {}) {
     if (isRecord(input) && input.max_output_bytes !== undefined) {
       throw new ExecRejectedError('invalid_argument', 'max_output_bytes is only valid for exec; use get_exec_status.max_output_bytes to bound asynchronous log reads');
     }
-    const job = this.submit(input, 'async', () => {}, options);
+    let receipt: { key: string; request: RequestShape } | undefined;
+    if (isRecord(input) && input.operation_id !== undefined) {
+      const spec = this.validate(input);
+      const request: RequestShape = { tool: 'start_exec', shell: spec.shell, command: spec.command,
+        cwd: spec.cwd, timeout_seconds: spec.timeoutSeconds, env: spec.env, label: spec.label };
+      const key = input.operation_id;
+      const previous = store(key, (db, op) => {
+        const old = db.lookup(op);
+        if (old) db.claim(op, old.exec_id, request);
+        return old;
+      });
+      if (previous) {
+        const current = this.getReceipt(key);
+        return { exec_id: previous.exec_id, created_at: previous.created_at, status: current.status,
+          label: null, queue_position: null, task_handle: null };
+      }
+      receipt = { key: key as string, request };
+    }
+    const job = this.submit(input, 'async', () => {}, options, receipt);
     return this.startResult(job);
   }
 
-  private submit(input: unknown, executionClass: ExecutionClass, emit: (event: ExecEvent) => void, options: RunOptions = {}): ManagedJob {
+  private submit(input: unknown, executionClass: ExecutionClass, emit: (event: ExecEvent) => void, options: RunOptions = {}, receipt?: { key: string; request: RequestShape }): ManagedJob {
     this.metrics.requestsTotal++;
     throwIfAborted(options.abortSignal);
 
@@ -209,6 +238,12 @@ export class ExecRunner {
     let rec: ExecutionRecord;
     try {
       rec = this.registry.register({
+        beforeRegister: (id, created) => {
+          if (!receipt) return;
+          const bound = store(receipt.key, (db, key) => db.claim(key, id, receipt.request, created));
+          if (!bound.claimed) throw new ExecRejectedError('duplicate_operation', 'Already claimed; look up the receipt');
+          this.receipts.set(id, receipt.key);
+        },
         timeoutMs: spec.timeoutSeconds * 1000,
         metadata: {
           label: spec.label,
@@ -621,6 +656,15 @@ export class ExecRunner {
   }
 
   private recordFinalization(job: ManagedJob, record: ExecutionHistoryRecord | null): void {
+    const receipt = this.receipts.get(job.record.id);
+    this.receipts.delete(job.record.id);
+    if (receipt && record?.remote_exit_confirmed === true && record.transport_exit_confirmed &&
+        ['completed', 'failed', 'timed_out', 'cancelled'].includes(record.final_state)) {
+      try {
+        const state = record.final_state as 'completed' | 'failed' | 'cancelled' | 'timed_out';
+        store(receipt, (db, key) => db.finish(key, record.exec_id, state, record.exit_code));
+      } catch { console.warn('receipt_write_failed: outcome unknown'); }
+    }
     job.finishedAt = Date.now();
     job.spec.env = {};
     job.stdoutRedactor.clearSecrets();
