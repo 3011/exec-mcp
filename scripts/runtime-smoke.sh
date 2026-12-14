@@ -3,10 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PORT_VALUE="${PORT:-18080}"
-LOG_FILE="/tmp/exec-mcp-validate.log"
-OUT_FILE="/tmp/exec-mcp-validate.sse"
+SMOKE_DIR="$(mktemp -d)"
+LOG_FILE="$SMOKE_DIR/server.log"
+OUT_FILE="$SMOKE_DIR/output.sse"
 FAKE_SSH="$PWD/scripts/fake-ssh.js"
-rm -f "$LOG_FILE" "$OUT_FILE"
 PORT="$PORT_VALUE" \
 HOST=127.0.0.1 \
 REMOTE_BIN="${REMOTE_BIN:-$(command -v node)}" \
@@ -18,6 +18,8 @@ PID=$!
 cleanup() {
   kill "$PID" >/dev/null 2>&1 || true
   wait "$PID" >/dev/null 2>&1 || true
+  rm -f "$LOG_FILE" "$OUT_FILE"
+  rmdir "$SMOKE_DIR"
 }
 trap cleanup EXIT
 

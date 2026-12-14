@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { ExecRejectedError } from './execution-types.js';
 export const operationPattern = '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$';
-export const enabled = !!(process.env.EXEC_RECEIPT_DIR && process.env.EXEC_RECEIPT_TENANT);
+
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync, chmodSync } from 'node:fs';
@@ -21,7 +21,7 @@ function key(id:string){
 }
 function location(dir:string,tenant:string){
   const s=lstatSync(dir);
-  check(s.isDirectory() && !(s.mode&0o077) && s.uid===process.getuid?.(),'unsafe_receipt_dir');
+  check(s.isDirectory() && (s.mode&0o777)===0o700 && s.uid===process.getuid?.(),'unsafe_receipt_dir');
   check(typeof tenant==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(tenant),'invalid_receipt_tenant');
   return join(dir,'operations.sqlite');
 }
@@ -59,27 +59,45 @@ export class OperationLedger {
   private db:DatabaseSync;
   private path:string;
   private inode:bigint;
+  private device:bigint;
+  private closed=false;
   constructor(dir:string,tenant:string){
     this.path=location(dir,tenant);
     const st=lstatSync(this.path,{bigint:true});
-    check(st.isFile() && st.size>0n && st.uid===BigInt(process.getuid!()) && !(st.mode&0o077n));
+    check(st.isFile() && st.size>0n && st.uid===BigInt(process.getuid!()) && (st.mode&0o777n)===0o600n);
     this.inode=st.ino;
+    this.device=st.dev;
     this.db=open(this.path);
     try {
       check(this.db.prepare('PRAGMA integrity_check').get()?.integrity_check==='ok');
       const m=this.db.prepare('SELECT tenant,n,(SELECT count(*) FROM ops) AS actual FROM meta WHERE id=1').get();
       check(m && m.tenant===tenant && m.n===m.actual,'receipt_state_or_tenant_mismatch');
+      this.alive();
+      // A readable but read-only volume cannot provide durable admission.
+      this.db.exec('BEGIN IMMEDIATE; UPDATE meta SET n=n WHERE id=1; ROLLBACK;');
     }catch(e){this.db.close();throw e;}
   }
-  close(){this.db.close();}
+  close(){
+    if (!this.closed) this.db.close();
+    this.closed = true;
+  }
   private alive(){
     const s=lstatSync(this.path,{bigint:true});
-    check(s.isFile()&&s.size>0n&&s.ino===this.inode,'receipt_store_missing_or_replaced');
+    check(!this.closed && s.isFile() && s.size>0n && s.ino===this.inode && s.dev===this.device && s.uid===BigInt(process.getuid!()) && (s.mode&0o777n)===0o600n,'receipt_store_missing_or_replaced');
   }
   private atomic<T>(fn:()=>T):T {
     this.alive();this.db.exec('BEGIN IMMEDIATE');
     try{ const out=fn();this.db.exec('COMMIT');this.alive();return out; }
     catch(e){try{this.db.exec('ROLLBACK')}catch{} throw e;}
+  }
+  // A match does not take a write lock. claim still serializes races on misses.
+  match(id: string, request: RequestShape): Receipt | null {
+    this.alive();
+    const row = this.db.prepare('SELECT operation_id,exec_id,created_at,state,exit_code,hash FROM ops WHERE operation_id=?').get(key(id));
+    if (!row) return null;
+    const { hash, ...receipt } = row;
+    check(hash === digest(request), 'operation_id_conflict');
+    return receipt as Receipt;
   }
   lookup(id:string):Receipt|null {
     this.alive();
@@ -113,13 +131,11 @@ export class OperationLedger {
   }
 }
 
-let ledger: OperationLedger | undefined;
-export function store<T>(id: unknown, fn: (db: OperationLedger, key: string) => T): T {
+export function store<T>(ledger: OperationLedger | null, id: unknown, fn: (db: OperationLedger, key: string) => T): T {
   if (typeof id !== 'string' || !new RegExp(operationPattern).test(id))
     throw new ExecRejectedError('invalid_operation_id', 'Expected lowercase random UUIDv4');
+  if (!ledger) throw new ExecRejectedError('receipts_disabled', 'Receipts not configured; this request was not dispatched. Do not retry a prior operation without its key.');
   try {
-    if (!enabled || !process.env.EXEC_RECEIPT_DIR!.startsWith('/')) throw Error();
-    ledger ??= new OperationLedger(process.env.EXEC_RECEIPT_DIR!, process.env.EXEC_RECEIPT_TENANT!);
     return fn(ledger, id);
   } catch (e) {
     if (e instanceof Error && e.message === 'operation_id_conflict')

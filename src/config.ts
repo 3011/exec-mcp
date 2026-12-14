@@ -13,6 +13,7 @@ export interface RemoteConfig {
 }
 
 export interface ExecMcpConfig {
+  receipts: { dir: string; tenant: string } | null;
   host: string;
   port: number;
   allowedCwds: string[];
@@ -59,7 +60,18 @@ export function parseConfig(env: NodeJS.ProcessEnv = process.env): ExecMcpConfig
 
   const defaultConcurrentExecs = positiveInt(env.MAX_CONCURRENT_EXECS, 2);
 
+  const dir = env.EXEC_RECEIPT_DIR;
+  const tenant = env.EXEC_RECEIPT_TENANT;
+  let receipts: ExecMcpConfig['receipts'] = null;
+  if (dir !== undefined || tenant !== undefined) {
+    if (!dir || !dir.startsWith('/') || !tenant || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(tenant)) {
+      throw new Error('Invalid receipt configuration: supply both an absolute EXEC_RECEIPT_DIR and EXEC_RECEIPT_TENANT');
+    }
+    receipts = { dir, tenant };
+  }
+
   return {
+    receipts,
     host: env.HOST || '0.0.0.0',
     port: Number.parseInt(env.PORT || '8080', 10),
     allowedCwds,

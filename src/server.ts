@@ -172,6 +172,7 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, runner: Exec
       res.statusCode = 202;
       // Keep the historical body for headerless, non-negotiating callers.
       const legacyCaller = version === undefined && !req.headers.accept?.includes('text/event-stream');
+      if (!legacyCaller) res.removeHeader('content-type');
       res.end(legacyCaller ? '{}' : undefined);
       return;
     }
@@ -264,10 +265,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.error(`received ${signal}, shutting down`);
+    const closed = once(server, 'close').catch(() => {});
     server.close();
     if (metricsServer) metricsServer.close();
     await runner.shutdown();
-    try { await once(server, 'close'); } catch {}
+    await closed;
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);

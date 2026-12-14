@@ -234,3 +234,28 @@ npm run validate
 ```
 
 The validation suite covers execution lifecycle races, remote timeout/cancellation, transport-loss reconciliation, bounded output, Runtime/HTTP/MCP contracts, and random-binary bidirectional artifact transfer.
+
+## Optional operation receipts
+
+Each configured ExecRunner owns and closes its own ledger. The service remains
+single tenant: network admission is the security boundary, not a task handle.
+An operation stores its UUID, execution ID, effective request digest, registration
+time, state and nullable exit code. No plaintext command, label, environment or
+output is persisted by the ledger. Protect the DB: low-entropy request digests
+may still be guessable. Only work submitted through keyed start_exec participates.
+
+A read-only hit checks the effective digest, bypasses capacity checks and returns
+the current receipt and any retained local queue metadata. On a miss, normal
+admission verifies capacity, then the registration hook binds the generated ID
+under BEGIN IMMEDIATE before dispatch. A concurrent winner is returned instead.
+The ledger remains authoritative after job history expires. The digest covers
+the tool, shell, normalized command, sanitized label, cwd, timeout, effective
+output limit when applicable, and sorted filtered environment, not task handles.
+
+Queued cancellation is final without a remote exit. For started tasks, only a
+confirmed local transport exit plus confirmed supervisor result or a provable
+transport spawn failure yields a terminal receipt. A confirmed spawn failure is
+reported as failed. Unconfirmed outcomes, or durable pending rows without a live
+job after a crash, map to unknown. A crash between claim and actual dispatch
+may suppress an operation that never started. No automatic replay or automatic
+expiry is provided.

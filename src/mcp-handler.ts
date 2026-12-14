@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ExecRejectedError, ExecRunner } from './exec-runner.js';
 import type { ExecEvent, ExecSummary } from './exec-runner.js';
 import type { ExecutionRecord } from './exec-registry.js';
-import { TOOL_SCHEMAS } from './tool-schemas.js';
+import { toolSchemas } from './tool-schemas.js';
 import { ArtifactTransferError, ArtifactTransferManager } from './artifact-transfer.js';
 
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
@@ -140,7 +140,7 @@ export async function handleMcpMessage(msg: unknown, runner: ExecRunner, artifac
   }
 
   if (method === 'tools/list') {
-    return { jsonrpc: '2.0', id, result: { tools: TOOL_SCHEMAS } };
+    return { jsonrpc: '2.0', id, result: { tools: toolSchemas(runner.config.receipts != null) } };
   }
 
   if (method === 'tools/call') {

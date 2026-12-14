@@ -30,7 +30,10 @@ if(process.argv[3]==='--child') {
     ARTIFACT_SPOOL_DIR:dir+'/artifacts',HOST:'127.0.0.1',PORT:'0',LIFECYCLE_LOGS:'false'};
   env.EXEC_RECEIPT_DIR=dir+'/ledger';
   env.EXEC_RECEIPT_TENANT=extra.EXEC_RECEIPT_TENANT||'fixture';
-  if(LEGACY!=='1'){
+  if(LEGACY==='1') {
+    delete env.EXEC_RECEIPT_DIR;
+    delete env.EXEC_RECEIPT_TENANT;
+  } else {
     const {provisionLedger}=await import(root+'/dist/src/receipt-store.js');
     assert.equal(typeof provisionLedger,'function','missing provisionLedger');
     provisionLedger(env.EXEC_RECEIPT_DIR,env.EXEC_RECEIPT_TENANT);

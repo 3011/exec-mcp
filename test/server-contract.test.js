@@ -135,6 +135,7 @@ for (const version of handshakeVersions) {
 
       const ack = await postMcp(base, { method: 'notifications/initialized', params: {} }, headers);
       assert.equal(ack.status, 202);
+      assert.equal(ack.headers.get('content-type'), null);
       assert.equal(await ack.text(), '');
       const ping = await postMcp(base, { id: 0, method: 'ping' }, headers);
       assert.equal(ping.status, 200);

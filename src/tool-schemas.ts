@@ -1,4 +1,4 @@
-import { enabled, operationPattern } from './receipt-store.js';
+import { operationPattern } from './receipt-store.js';
 const operation_id = { type: 'string', pattern: operationPattern, description: 'Save a fresh random lowercase UUIDv4 before submitting. Same key and payload recover the original job, not a new execution. If unknown, verify external effects before deciding anything.' };
 const executionStateValues = [
   'queued',
@@ -45,7 +45,7 @@ function executionInputProperties() {
   };
 }
 
-function startExecutionInputProperties() {
+function startExecutionInputProperties(enabled: boolean) {
   const { max_output_bytes: _syncResponseLimit, ...properties } = executionInputProperties();
   return enabled ? { ...properties, operation_id } : properties;
 }
@@ -115,12 +115,12 @@ function execToolSchema() {
   };
 }
 
-function startExecToolSchema() {
+function startExecToolSchema(enabled: boolean) {
   return {
     name: 'start_exec',
     title: 'Start asynchronous remote job',
     description: 'Submit one bounded remote command as an asynchronous Job Manager job and return as soon as the job is registered. Every execution must explicitly select shell=sh or shell=bash; use bash for Bash-specific syntax. Task-context rule: before the first execution in a new ChatGPT conversation/logical task, call begin_task once; then reuse its exact task_handle on every exec/start_exec in that same task. Agent selection guidance: prefer start_exec whenever runtime is unknown, may exceed a few seconds, or the command can run in parallel with other useful work. Typical start_exec cases are builds, test suites, package installs, container/image builds, scans, migrations, long scripts, sleeps/waits, and multiple independent jobs. Pass the real foreground command to start_exec; do not add nohup, disown, or shell backgrounding, because Job Manager itself owns the background lifecycle. When starting several independent jobs, use concise labels so their results are easy to reconcile. Do not use start_exec for trivial probes whose result is required immediately; exec is simpler for those. After start_exec returns, keep the exec_id and continue independent reasoning or tool work instead of immediately high-frequency polling. At a synchronization point, call get_exec_status with the returned cursors and optionally wait_seconds up to 30 seconds; use cancel_exec if the job is no longer needed. Returning exec_id means the job is registered and immediately queryable; it does not mean the command succeeded or has started running. Jobs may be queued before entering the async execution pool. Finalized records remain queryable only while bounded Job Manager/history retention keeps them, and in-memory state is lost on service restart.',
-    inputSchema: { type: 'object', properties: startExecutionInputProperties(), required: ['command', 'shell', 'task_handle'], additionalProperties: false },
+    inputSchema: { type: 'object', properties: startExecutionInputProperties(enabled), required: ['command', 'shell', 'task_handle'], additionalProperties: false },
     outputSchema: {
       type: 'object',
       properties: {
@@ -452,19 +452,38 @@ function exportRemoteFileToolSchema() {
   };
 }
 
-export const TOOL_SCHEMAS = [
-  beginTaskToolSchema(),
-  execToolSchema(),
-  startExecToolSchema(),
-  listActiveExecsToolSchema(),
-  getExecStatusToolSchema(),
-  cancelExecToolSchema(),
-  importChatgptFileToolSchema(),
-  exportRemoteFileToolSchema(),
-  ...(enabled ? [{
-    name: 'get_exec_receipt',
-    description: 'Recover a saved operation after lost acknowledgment or restart. Status and exit code only. Unknown does not authorize replay.',
-    inputSchema: { type: 'object', properties: { operation_id }, required: ['operation_id'], additionalProperties: false },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
-  }] : [])
-];
+export function toolSchemas(enabled: boolean) {
+  return [
+    beginTaskToolSchema(),
+    execToolSchema(),
+    startExecToolSchema(enabled),
+    listActiveExecsToolSchema(),
+    getExecStatusToolSchema(),
+    cancelExecToolSchema(),
+    importChatgptFileToolSchema(),
+    exportRemoteFileToolSchema(),
+    ...(enabled ? [{
+      name: 'get_exec_receipt',
+      title: 'Get execution receipt',
+      _meta: {
+        'openai/toolInvocation/invoking': 'Looking up remote execution receipt',
+        'openai/toolInvocation/invoked': 'Remote execution receipt checked'
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          found: { type: 'boolean', description: 'Whether a durable operation is recorded in this ledger.' },
+          exec_id: { type: 'string', description: 'Original execution identifier when found.' },
+          created_at: { type: 'string', description: 'Original registration time in UTC when found.' },
+          status: { type: 'string', enum: [...publicJobStatusValues, 'unknown'], description: 'Unknown does not mean not executed; verify effects and never replay blindly.' },
+          exit_code: { type: ['integer', 'null'], description: 'Exit code if available, else null.' }
+        },
+        required: ['found', 'status', 'exit_code'],
+        additionalProperties: false
+      },
+      description: 'Recover a saved operation after lost acknowledgment or restart. Status and exit code only. Unknown does not authorize replay.',
+      inputSchema: { type: 'object', properties: { operation_id }, required: ['operation_id'], additionalProperties: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+    }] : [])
+  ];
+}

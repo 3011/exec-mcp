@@ -381,6 +381,12 @@ export class RemoteExecutionSession {
         failureReason = supervisorState.error.code;
         rec.abortReason = null;
         rec.abortSource = null;
+      } else if (child && spawnFailed && childExited && child.pid === undefined) {
+        // Node never created the local transport. An error after a pid exists
+        // is not evidence: it must stay on the unconfirmed path below.
+        remoteExitConfirmed = true;
+        finalState = 'spawn_failed';
+        failureReason = 'transport_spawn_failed';
       } else if (child) {
         remoteExitConfirmed = false;
         finalState = 'failed';

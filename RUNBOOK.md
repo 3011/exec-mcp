@@ -120,3 +120,37 @@ Important metric families include:
 - process memory.
 
 Alert on sustained capacity exhaustion, circuit-open state, repeated timeouts, unusual cancellation volume, and container restarts.
+
+## Durable operation receipts
+
+Use one trusted tenant, a dedicated durable single-writer POSIX filesystem and
+Node.js with node:sqlite enabled. Without both settings, omit both environment
+variables to keep the legacy tool list. Empty or partial configuration fails
+startup. Never initialize the ledger during normal server startup.
+
+One-time provisioning as the runtime UID on a **new** volume, from the app root:
+
+```sh
+set -eu
+umask 077
+mkdir -m 700 /receipts/v1
+node --input-type=module -e "import { provisionLedger } from './dist/src/receipt-store.js'; provisionLedger('/receipts/v1', 'exec-mcp-prod')"
+```
+
+For normal startup set EXEC_RECEIPT_DIR=/receipts/v1 and
+EXEC_RECEIPT_TENANT=exec-mcp-prod. Check directory mode 0700 and database mode
+0600, both owned by the runtime UID. The server refuses missing or invalid
+ledgers before it listens. A successful /healthz is not an end-to-end check:
+check tools/list, issue a read-only command with a fresh UUID, then look up the
+receipt and confirm status, exit code and identical execution ID on replay.
+A missing task handle after a restart requires begin_task, not a fresh operation.
+
+Monitor volume usage. There is no automatic expiry. Protect backups like the
+ledger itself and take a consistent copy with the writer quiesced. Never create
+a replacement empty database to clear an error. Restoring a stale copy can lose
+deduplication history: reconcile external writes before enabling keyed traffic.
+On rollback, stop new keyed calls, drain the active queue, retain the volume and
+pinned code bundle, then switch the route back. Do not send keys issued on the
+new version to a legacy instance; old code can ignore unknown arguments. Keep
+unsettled operations blocked until manually reconciled. Refresh the client tool
+catalog when changing capability sets.

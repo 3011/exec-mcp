@@ -4,6 +4,13 @@ All notable changes are documented here. The project follows [Semantic Versionin
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-14
+
+- Add optional tenant-scoped SQLite receipts for keyed async submissions. Validate configuration and ledger integrity before listening. Preserve the original no-key tool list by default.
+- Persist queued cancellations and confirmed spawn failures. Preserve uncertainty on lost transport or interrupted finalization. Avoid write transactions on matched replay.
+- Support explicit 2025 negotiation, ping, empty standard notification acknowledgments and HTTP fallback for unsupported protocol versions.
+- Add receipt schema fixtures, regression tests, dropped-response and restart smoke tests. No increase to embedded export limits.
+
 ## [0.9.1] - 2026-09-01
 
 ### Changed

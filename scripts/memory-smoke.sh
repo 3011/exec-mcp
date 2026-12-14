@@ -3,8 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PORT_VALUE="${PORT:-18081}"
-LOG_FILE="/tmp/exec-mcp-memory-smoke.log"
-OUT_FILE="/tmp/exec-mcp-memory-smoke.sse"
+SMOKE_DIR="$(mktemp -d)"
+LOG_FILE="$SMOKE_DIR/server.log"
+OUT_FILE="$SMOKE_DIR/output.sse"
 FAKE_SSH="$PWD/scripts/fake-ssh.js"
 OUTPUT_BYTES="${MEMORY_SMOKE_OUTPUT_BYTES:-5000000}"
 MAX_RSS_GROWTH_KIB="${MEMORY_SMOKE_MAX_RSS_GROWTH_KIB:-32768}"
@@ -17,7 +18,6 @@ for value in "$OUTPUT_BYTES" "$MAX_RSS_GROWTH_KIB" "$MAX_SSE_BYTES"; do
   fi
 done
 
-rm -f "$LOG_FILE" "$OUT_FILE"
 PORT="$PORT_VALUE" \
 HOST=127.0.0.1 \
 DEFAULT_MAX_OUTPUT_BYTES=1024 \
@@ -32,6 +32,8 @@ SERVER_PROCESS_ID=$!
 cleanup() {
   kill "${SERVER_PROCESS_ID}" >/dev/null 2>&1 || true
   wait "${SERVER_PROCESS_ID}" >/dev/null 2>&1 || true
+  rm -f "$LOG_FILE" "$OUT_FILE"
+  rmdir "$SMOKE_DIR"
 }
 read_rss_kib() {
   ps -o rss= "${SERVER_PROCESS_ID}" | tr -d ' '

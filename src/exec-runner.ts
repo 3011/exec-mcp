@@ -1,4 +1,4 @@
-import { store, type RequestShape } from './receipt-store.js';
+import { OperationLedger, store, type Receipt, type RequestShape } from './receipt-store.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import type { ExecMcpConfig } from './config.js';
@@ -39,6 +39,12 @@ interface ManagedJob {
   abortListener?: () => void;
 }
 
+// A second process may win between the read-only lookup and atomic admission.
+// Return its original receipt without registering a second execution.
+class ConcurrentReceipt extends Error {
+  constructor(readonly receipt: Receipt) { super('operation_already_claimed'); }
+}
+
 export class ExecRunner {
   readonly config: ExecMcpConfig;
   readonly registry: ExecRegistry;
@@ -50,8 +56,13 @@ export class ExecRunner {
   private scheduling = false;
   private readonly jobGc: NodeJS.Timeout;
 
+  private readonly ledger: OperationLedger | null;
+  private readonly receipts = new Map<string, string>();
+
   constructor(config: ExecMcpConfig) {
     this.config = config;
+    // Provisioning is deliberately not part of startup. Never replace a missing ledger.
+    this.ledger = config.receipts ? new OperationLedger(config.receipts.dir, config.receipts.tenant) : null;
     this.registry = new ExecRegistry({
       maxActive: config.globalMaxConcurrentExecs,
       historyLimit: config.recentHistoryLimit,
@@ -165,59 +176,75 @@ export class ExecRunner {
   }
 
   async run(input: unknown, emit: (event: ExecEvent) => void, options: RunOptions = {}): Promise<ExecSummary> {
-    const job = this.submit(input, 'sync', emit, options);
+    if (isRecord(input) && input.operation_id !== undefined) {
+      this.bumpRejected('invalid_argument');
+      throw new ExecRejectedError('invalid_argument', 'operation_id is supported only by start_exec; this request was not dispatched');
+    }
+    const spec = this.prepare(input, options);
+    const job = this.submit(spec, 'sync', emit, options);
     return await job.completion;
   }
 
-  private readonly receipts = new Map<string, string>();
+  private receiptStatus(row: Receipt) {
+    const active = this.registry.active.get(row.exec_id);
+    if (active) return active.state === 'queued' ? 'queued' : 'running';
+    return row.state === 'pending' || row.state === 'unconfirmed' ? 'unknown' : row.state;
+  }
 
   getReceipt(operation: unknown) {
-    const row = store(operation, (db, key) => db.lookup(key));
+    const row = store(this.ledger, operation, (db, key) => db.lookup(key));
     if (!row) return { found: false, status: 'unknown', exit_code: null };
-    const active = this.registry.active.get(row.exec_id);
-    const status = active ? (active.state === 'queued' ? 'queued' : 'running') : (row.state === 'pending' || row.state === 'unconfirmed' ? 'unknown' : row.state);
-    return { found: true, exec_id: row.exec_id, created_at: row.created_at, status, exit_code: row.exit_code };
+    return { found: true, exec_id: row.exec_id, created_at: row.created_at,
+      status: this.receiptStatus(row), exit_code: row.exit_code };
+  }
+
+  private replay(row: Receipt) {
+    const local = this.jobs.get(row.exec_id);
+    return { exec_id: row.exec_id, created_at: row.created_at, status: this.receiptStatus(row),
+      label: local?.record.label ?? null, queue_position: this.queuePosition(row.exec_id),
+      task_handle: local?.record.taskHandle ?? null };
   }
 
   start(input: unknown, options: RunOptions = {}) {
     if (isRecord(input) && input.max_output_bytes !== undefined) {
+      this.bumpRejected('invalid_argument');
       throw new ExecRejectedError('invalid_argument', 'max_output_bytes is only valid for exec; use get_exec_status.max_output_bytes to bound asynchronous log reads');
     }
+    const spec = this.prepare(input, options);
     let receipt: { key: string; request: RequestShape } | undefined;
     if (isRecord(input) && input.operation_id !== undefined) {
-      const spec = this.validate(input);
       const request: RequestShape = { tool: 'start_exec', shell: spec.shell, command: spec.command,
         cwd: spec.cwd, timeout_seconds: spec.timeoutSeconds, env: spec.env, label: spec.label };
-      const key = input.operation_id;
-      const previous = store(key, (db, op) => {
-        const old = db.lookup(op);
-        if (old) db.claim(op, old.exec_id, request);
-        return old;
-      });
-      if (previous) {
-        const current = this.getReceipt(key);
-        return { exec_id: previous.exec_id, created_at: previous.created_at, status: current.status,
-          label: null, queue_position: null, task_handle: null };
+      try {
+        const match = store(this.ledger, input.operation_id, (db, key) => ({ key, previous: db.match(key, request) }));
+        if (match.previous) return this.replay(match.previous);
+        receipt = { key: match.key, request };
+      } catch (err) {
+        if (err instanceof ExecRejectedError) this.bumpRejected(err.code);
+        throw err;
       }
-      receipt = { key: key as string, request };
     }
-    const job = this.submit(input, 'async', () => {}, options, receipt);
-    return this.startResult(job);
+    try {
+      return this.startResult(this.submit(spec, 'async', () => {}, options, receipt));
+    } catch (err) {
+      if (err instanceof ConcurrentReceipt) return this.replay(err.receipt);
+      throw err;
+    }
   }
 
-  private submit(input: unknown, executionClass: ExecutionClass, emit: (event: ExecEvent) => void, options: RunOptions = {}, receipt?: { key: string; request: RequestShape }): ManagedJob {
+  private prepare(input: unknown, options: RunOptions): ExecutionSpec {
     this.metrics.requestsTotal++;
-    throwIfAborted(options.abortSignal);
-
-    let spec: ExecutionSpec;
-    let validatedAt: number;
     try {
-      spec = this.validate(input);
-      validatedAt = Date.now();
+      throwIfAborted(options.abortSignal);
+      return this.validate(input);
     } catch (err) {
       if (err instanceof ExecRejectedError) this.bumpRejected(err.code);
       throw err;
     }
+  }
+
+  private submit(spec: ExecutionSpec, executionClass: ExecutionClass, emit: (event: ExecEvent) => void, options: RunOptions = {}, receipt?: { key: string; request: RequestShape }): ManagedJob {
+    const validatedAt = Date.now();
 
     if (this.registry.circuitOpen) {
       const err = new ExecutionCircuitOpenError(this.registry.unconfirmedCount);
@@ -240,8 +267,8 @@ export class ExecRunner {
       rec = this.registry.register({
         beforeRegister: (id, created) => {
           if (!receipt) return;
-          const bound = store(receipt.key, (db, key) => db.claim(key, id, receipt.request, created));
-          if (!bound.claimed) throw new ExecRejectedError('duplicate_operation', 'Already claimed; look up the receipt');
+          const bound = store(this.ledger, receipt.key, (db, key) => db.claim(key, id, receipt.request, created));
+          if (!bound.claimed) throw new ConcurrentReceipt(bound.receipt);
           this.receipts.set(id, receipt.key);
         },
         timeoutMs: spec.timeoutSeconds * 1000,
@@ -604,6 +631,7 @@ export class ExecRunner {
       this.abortJob(job.record.id, 'executor_shutdown', 'executor_shutdown');
     }
     this.registry.close();
+    this.ledger?.close();
   }
 
   async shutdown(waitSeconds = Math.max(2, this.config.killGraceSeconds + 2)): Promise<void> {
@@ -617,6 +645,7 @@ export class ExecRunner {
       ]);
     }
     this.registry.close();
+    this.ledger?.close();
   }
 
   private abortJob(execId: string, reason: AbortReason, source: string): void {
@@ -658,11 +687,15 @@ export class ExecRunner {
   private recordFinalization(job: ManagedJob, record: ExecutionHistoryRecord | null): void {
     const receipt = this.receipts.get(job.record.id);
     this.receipts.delete(job.record.id);
-    if (receipt && record?.remote_exit_confirmed === true && record.transport_exit_confirmed &&
-        ['completed', 'failed', 'timed_out', 'cancelled'].includes(record.final_state)) {
+    if (receipt && record && this.ledger) {
+      // A queued cancellation has no remote process. Otherwise require evidence
+      // from both transport and supervisor; a lost connection is not a failure proof.
+      const confirmed = record.transport_exit_confirmed && (!job.started || record.remote_exit_confirmed === true);
+      const terminal = record.final_state === 'spawn_failed' ? 'failed' : record.final_state;
+      const state = confirmed && (terminal === 'cancelled' || terminal === 'timed_out' ||
+        terminal === 'completed' || terminal === 'failed') ? terminal : 'unconfirmed';
       try {
-        const state = record.final_state as 'completed' | 'failed' | 'cancelled' | 'timed_out';
-        store(receipt, (db, key) => db.finish(key, record.exec_id, state, record.exit_code));
+        this.ledger.finish(receipt, record.exec_id, state, state === 'unconfirmed' ? null : record.exit_code);
       } catch { console.warn('receipt_write_failed: outcome unknown'); }
     }
     job.finishedAt = Date.now();

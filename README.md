@@ -35,6 +35,7 @@ A strict TypeScript Node.js gateway with no runtime npm dependencies that gives 
 | `begin_task` | Create one explicit logical task context and return a server-issued `task_handle` for conversation/task grouping. |
 | `exec` | Run one bounded non-interactive command synchronously through the Job Manager; MCP callers must provide a `task_handle`. |
 | `start_exec` | Submit one bounded background command with a `task_handle` and immediately return a queryable `exec_id`. |
+| `get_exec_receipt` (optional) | Look up a durable `start_exec` receipt by a saved `operation_id`; reports status and exit code, not command text or logs. |
 | `list_active_execs` | List queued and running remote executions plus sync/async/global admission capacity. |
 | `get_exec_status` | Read status, lightweight derived timings/diagnostics, and incremental redacted stdout/stderr with independent cursors and bounded long-polling. |
 | `cancel_exec` | Idempotently cancel a queued or running execution; terminal states are immutable. |
@@ -58,6 +59,22 @@ Use `exec` for short, deterministic commands when the next reasoning step needs 
 Use `start_exec` when runtime is uncertain, may exceed a few seconds, or useful work can continue in parallel. Typical examples are dependency installation, test suites, builds, image builds, scans, migrations, and long scripts. Keep the returned `exec_id`, continue independent work, and use `get_exec_status` at the synchronization point (optionally with bounded `wait_seconds`) rather than busy-polling immediately after submission.
 
 Do not emulate background execution inside `exec` with `nohup`, `disown`, or shell `&`. Pass the real foreground command to `start_exec` so timeout, cancellation, status, retained logs, and remote process-group cleanup remain owned by the Job Manager. Use concise `label` values when several independent jobs run concurrently.
+
+### Durable submission receipts (optional, single tenant)
+
+Use this feature only if `tools/list` advertises both `start_exec.operation_id` and
+`get_exec_receipt`. Generate and save a lowercase UUIDv4 **before** submitting a
+write. If the connection drops, look up this ID first. The same ID and effective
+payload resolve to the original execution; a changed payload is rejected.
+Recreate the process-local task handle after a restart. Do not use this key on
+synchronous `exec`, a legacy server, a different ledger or a rolled-back target.
+Missing, unknown and unavailable receipts require checking effects externally:
+they are not permission to retry a write. No external exactly-once guarantee.
+
+The feature is off unless configured. Use a runtime with built-in
+`node:sqlite` (tested on Node 22.22/22.23), a single writer deployment and an
+independently provisioned persistent volume. See [Runbook](RUNBOOK.md) for
+configuration, startup failure conditions and recovery.
 
 ## Quick start
 

@@ -1,0 +1,201 @@
+[
+  {
+    "name": "start_exec",
+    "title": "Start asynchronous remote job",
+    "description": "Submit one bounded remote command as an asynchronous Job Manager job and return as soon as the job is registered. Every execution must explicitly select shell=sh or shell=bash; use bash for Bash-specific syntax. Task-context rule: before the first execution in a new ChatGPT conversation/logical task, call begin_task once; then reuse its exact task_handle on every exec/start_exec in that same task. Agent selection guidance: prefer start_exec whenever runtime is unknown, may exceed a few seconds, or the command can run in parallel with other useful work. Typical start_exec cases are builds, test suites, package installs, container/image builds, scans, migrations, long scripts, sleeps/waits, and multiple independent jobs. Pass the real foreground command to start_exec; do not add nohup, disown, or shell backgrounding, because Job Manager itself owns the background lifecycle. When starting several independent jobs, use concise labels so their results are easy to reconcile. Do not use start_exec for trivial probes whose result is required immediately; exec is simpler for those. After start_exec returns, keep the exec_id and continue independent reasoning or tool work instead of immediately high-frequency polling. At a synchronization point, call get_exec_status with the returned cursors and optionally wait_seconds up to 30 seconds; use cancel_exec if the job is no longer needed. Returning exec_id means the job is registered and immediately queryable; it does not mean the command succeeded or has started running. Jobs may be queued before entering the async execution pool. Finalized records remain queryable only while bounded Job Manager/history retention keeps them, and in-memory state is lost on service restart.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Non-interactive shell command evaluated by the required selected shell. shell=\"sh\" uses /bin/sh -c and shell=\"bash\" uses /bin/bash -c. Use explicit quoting for pipelines, redirection, &&, and environment expansion. Do not use this tool for an interactive shell, an intentionally unbounded service, or file transfer."
+        },
+        "shell": {
+          "type": "string",
+          "enum": [
+            "sh",
+            "bash"
+          ],
+          "description": "Required shell interpreter for command. Use sh for portable POSIX-style commands and bash whenever the command uses Bash-specific syntax such as [[ ]], arrays, ${var//old/new}, or set -o pipefail. Execution uses /bin/sh -c or /bin/bash -c; bash requires /bin/bash on the remote host. Login and interactive shells are not used."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute remote working directory. Its resolved real path must remain inside the ALLOWED_CWDS allowlist. If omitted, DEFAULT_CWD is used."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum runtime after the job starts running. Values above MAX_TIMEOUT_SECONDS are rejected. On expiry, the server sends SIGTERM and then SIGKILL after KILL_GRACE_SECONDS."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Additional environment variables. Invalid names are ignored; ENV and BASH_ENV are removed. Raw env values are omitted from execution metadata, history, lists, and lifecycle records, and are redacted from retained Job Manager logs. Do not intentionally print secrets: synchronous exec output may contain values emitted by the command."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional sanitized operator label for status and lifecycle logs. Do not include credentials or secrets."
+        },
+        "task_handle": {
+          "type": "string",
+          "pattern": "^task-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "description": "Required explicit logical-task handle returned by begin_task. Reuse the same handle for every exec/start_exec call in the same ChatGPT conversation or logical task. Never reuse a handle from another conversation/task."
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "description": "Save a fresh random lowercase UUIDv4 before submitting. Same key and payload recover the original job, not a new execution. If unknown, verify external effects before deciding anything."
+        }
+      },
+      "required": [
+        "command",
+        "shell",
+        "task_handle"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "exec_id": {
+          "type": "string",
+          "description": "Registered execution identifier."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "unknown"
+          ],
+          "description": "Observed job status at response time."
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional sanitized operator label."
+        },
+        "created_at": {
+          "type": "string",
+          "description": "UTC timestamp when the Job Manager registered the job."
+        },
+        "queue_position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Current 1-based queue position, or null when not queued."
+        },
+        "task_handle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Logical task handle associated with this execution."
+        }
+      },
+      "required": [
+        "exec_id",
+        "status",
+        "label",
+        "created_at",
+        "queue_position",
+        "task_handle"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "openai/toolInvocation/invoking": "Starting background remote job",
+      "openai/toolInvocation/invoked": "Background remote job accepted"
+    }
+  },
+  {
+    "name": "get_exec_receipt",
+    "title": "Get execution receipt",
+    "_meta": {
+      "openai/toolInvocation/invoking": "Looking up remote execution receipt",
+      "openai/toolInvocation/invoked": "Remote execution receipt checked"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "found": {
+          "type": "boolean",
+          "description": "Whether a durable operation is recorded in this ledger."
+        },
+        "exec_id": {
+          "type": "string",
+          "description": "Original execution identifier when found."
+        },
+        "created_at": {
+          "type": "string",
+          "description": "Original registration time in UTC when found."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "unknown"
+          ],
+          "description": "Unknown does not mean not executed; verify effects and never replay blindly."
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Exit code if available, else null."
+        }
+      },
+      "required": [
+        "found",
+        "status",
+        "exit_code"
+      ],
+      "additionalProperties": false
+    },
+    "description": "Recover a saved operation after lost acknowledgment or restart. Status and exit code only. Unknown does not authorize replay.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "description": "Save a fresh random lowercase UUIDv4 before submitting. Same key and payload recover the original job, not a new execution. If unknown, verify external effects before deciding anything."
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]
